@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="el">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Λήξεις προϊόντων</title>
+<style>
+:root{--bg:#f3f7f4;--card:#fff;--ink:#14261d;--line:#bfd0c5;--go:#176b45;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1a14;--card:#18261d;--ink:#e8f1eb;--line:#35503f;--go:#2f9e6a}}
+body{margin:0 auto;max-width:460px;padding:16px;background:var(--bg);color:var(--ink);font:17px/1.45 system-ui,sans-serif}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px}
+h1{font-size:1.5rem}h2{font-size:1.05rem;margin:0 0 8px}
+input{box-sizing:border-box;width:100%;font:inherit;padding:10px;margin:4px 0;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+button{width:100%;padding:14px;font:600 1rem system-ui;border:0;border-radius:8px;background:var(--go);color:#fff}
+#msg{min-height:1.4em}
+.item{border-left:8px solid #2e9d5b}.item.soon{border-left-color:#e68a00}.item.late{border-left-color:#d32f2f}
+.row{display:flex;gap:8px;margin-top:8px}.row button{padding:10px;font-size:.9rem}
+</style>
+</head>
+<body>
+<h1>Λήξεις προϊόντων</h1>
+<p id="msg" role="status"></p>
+<section>
+<h2>1. Φωτογράφισε το barcode</h2>
+<input type="file" id="bar" accept="image/*" capture="environment">
+<input id="code" inputmode="numeric" placeholder="ή γράψε τον αριθμό του barcode">
+<input id="name" placeholder="Όνομα προϊόντος">
+</section>
+<section>
+<h2>2. Φωτογράφισε την ημερομηνία λήξης</h2>
+<input type="file" id="exp" accept="image/*" capture="environment">
+<label>Έλεγξε την ημερομηνία<input type="date" id="date"></label>
+</section>
+<section>
+<h2>3. Ποσότητα και θέση</h2>
+<input id="qty" type="number" min="1" value="1" aria-label="Ποσότητα">
+<input id="place" list="places" placeholder="Θέση (π.χ. Ψυγείο)">
+<datalist id="places"><option>Ψυγείο</option><option>Κατάψυξη</option><option>Αποθήκη</option></datalist>
+</section>
+<button id="add">Αποθήκευση και υπενθύμιση</button>
+<h2 style="margin-top:24px">Τα προϊόντα μου</h2>
+<p id="stats"></p>
+<div id="list"></div>
+<button id="csv">Εξαγωγή σε Excel (CSV)</button>
+<div id="reader" hidden></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), say=t=>$('msg').textContent=t;
+
+async function lookup(){
+  const c=$('code').value.trim(); if(!c)return;
+  $('name').value=''; say('Αναζήτηση προϊόντος…');
+  try{
+    const r=await fetch('https://world.openfoodfacts.org/api/v2/product/'+encodeURIComponent(c)+'.json?fields=product_name,product_name_el,brands');
+    const p=(await r.json()).product||{};
+    const n=[p.brands,p.product_name_el||p.product_name].filter(Boolean).join(' ');
+    $('name').value=n; say(n?'Βρέθηκε: '+n:'Δεν βρέθηκε. Γράψε το όνομα.');
+  }catch(e){say('Η αναζήτηση απέτυχε. Γράψε το όνομα.')}
+}
+$('code').onchange=lookup;
+
+$('bar').onchange=async e=>{
+  const f=e.target.files[0]; if(!f)return;
+  say('Ανάγνωση barcode…');
+  try{$('code').value=await new Html5Qrcode('reader').scanFile(f,false); await lookup();}
+  catch(err){say('Δεν διαβάστηκε το barcode. Δοκίμασε πιο κοντινή, καθαρή φωτογραφία ή γράψε τον αριθμό.')}
+  e.target.value='';
+};
+
+function findDate(text){
+  const found=[];
+  for(const m of text.matchAll(/(?:(\d{1,2})\s*[\/.\-]\s*)?(\d{1,2})\s*[\/.\-]\s*(20\d\d|\d\d)(?!\d)/g)){
+    let y=+m[3]; if(y<100)y+=2000;
+    const mo=+m[2], last=new Date(Date.UTC(y,mo,0)).getUTCDate(), d=m[1]?+m[1]:last;
+    if(mo>=1&&mo<=12&&d>=1&&d<=last&&y<2045) found.push(new Date(Date.UTC(y,mo-1,d)).toISOString().slice(0,10));
+  }
+  return found.sort().pop(); // η πιο αργή ημερομηνία: η λήξη, όχι η παραγωγή
+}
+$('exp').onchange=async e=>{
+  const f=e.target.files[0]; if(!f)return;
+  $('date').value=''; say('Ανάγνωση ημερομηνίας (λίγα δευτερόλεπτα)…');
+  try{
+    const r=await Tesseract.recognize(f,'eng');
+    const d=findDate(r.data.text);
+    if(d){$('date').value=d; say('Έλεγξε ότι η ημερομηνία είναι σωστή.')}
+    else say('Δεν βρέθηκε ημερομηνία. Βάλ’ την με το χέρι.');
+  }catch(err){say('Η ανάγνωση απέτυχε. Βάλε την ημερομηνία με το χέρι.')}
+  e.target.value='';
+};
+
+$('add').onclick=()=>{
+  const v=$('date').value; if(!v)return say('Λείπει η ημερομηνία λήξης.');
+  const name=$('name').value.trim()||'Προϊόν';
+  items.push({id:Date.now(),name,date:v,qty:+$('qty').value||1,place:$('place').value.trim(),status:''}); save();
+  const day=new Date(v+'T00:00:00Z'); day.setUTCDate(day.getUTCDate()-1);
+  const ymd=d=>d.toISOString().slice(0,10).replace(/-/g,'');
+  const next=new Date(day); next.setUTCDate(next.getUTCDate()+1);
+  const title=('Λήγει αύριο: '+name).replace(/([\\;,])/g,'\\$1');
+  const ics=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//lixeis//EL','BEGIN:VEVENT',
+    'UID:'+Date.now()+'@lixeis','DTSTAMP:'+new Date().toISOString().replace(/[-:]|\.\d{3}/g,''),
+    'DTSTART;VALUE=DATE:'+ymd(day),'DTEND;VALUE=DATE:'+ymd(next),'SUMMARY:'+title,
+    'BEGIN:VALARM','ACTION:DISPLAY','DESCRIPTION:'+title,'TRIGGER:PT9H','END:VALARM',
+    'END:VEVENT','END:VCALENDAR'].join('\r\n');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([ics],{type:'text/calendar'}));
+  a.download='lixi.ics'; a.click();
+  say('Αποθηκεύτηκε. Άνοιξε το lixi.ics για την υπενθύμιση.');
+};
+
+let items=[];
+try{items=JSON.parse(localStorage.getItem('lixeis'))||[]}catch(e){}
+function save(){
+  try{localStorage.setItem('lixeis',JSON.stringify(items))}catch(e){alert('Η αποθήκευση απέτυχε.')}
+  draw();
+}
+const gr=d=>d.split('-').reverse().join('/');
+function draw(){
+  const t=new Date(), today=Date.UTC(t.getFullYear(),t.getMonth(),t.getDate());
+  $('list').replaceChildren();
+  for(const p of items.filter(p=>!p.status).sort((a,b)=>a.date.localeCompare(b.date))){
+    const days=(Date.parse(p.date)-today)/864e5;
+    const el=document.createElement('section'); el.className='item'+(days<=0?' late':days<=3?' soon':'');
+    const info=document.createElement('div');
+    info.textContent=p.name+' ×'+p.qty+(p.place?', '+p.place:'')+'. Λήξη '+gr(p.date)+(days<0?' (έληξε)':days==0?' (σήμερα)':'');
+    const row=document.createElement('div'); row.className='row';
+    for(const label of ['Καταναλώθηκε','Πετάχτηκε']){
+      const b=document.createElement('button'); b.textContent=label;
+      b.onclick=()=>{if(confirm(label+': '+p.name+';')){p.status=label;save()}};
+      row.append(b);
+    }
+    el.append(info,row); $('list').append(el);
+  }
+  const sum=s=>items.filter(p=>p.status==s).reduce((n,p)=>n+p.qty,0);
+  $('stats').textContent='Καταναλώθηκαν: '+sum('Καταναλώθηκε')+', πετάχτηκαν: '+sum('Πετάχτηκε');
+}
+$('csv').onclick=()=>{
+  const q=v=>'"'+String(v).replace(/^[=+\-@]/,"'$&").replace(/"/g,'""')+'"';
+  const rows=[['Προϊόν','Λήξη','Ποσότητα','Θέση','Κατάσταση'],...items.map(p=>[p.name,gr(p.date),p.qty,p.place,p.status||'Σε απόθεμα'])];
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.map(q).join(';')).join('\r\n')],{type:'text/csv'}));
+  a.download='lixeis.csv'; a.click();
+};
+draw();
+</script>
+</body>
+</html>
